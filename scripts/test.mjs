@@ -120,3 +120,22 @@ eq(BSC_PROTOCOL_ADAPTER, "0x96F77C57a9fD3C3bD9fa249dEd3D81335BFD053b");
 ok(new AnomaPayError(451, "x", "y").message.includes("not available in your region"), "451 explained plainly");
 
 console.log(`All tests passed (${count} assertions: SDK + passkey + guard + vault + leak + settlement helpers).`);
+
+// --- Selective-disclosure receipts ---
+const { buildReceipt, verifyReceipt, verifyReveal, encodeReceiptLink, decodeReceiptLink } = await import("../src/lib/receipt.ts");
+const rec = { id: "abc123", direction: "received", amount: "500", token: "USDC", date: "2026-12-25T10:00:00.000Z", memo: "March salary", source: "manual" };
+const exact = await buildReceipt(rec, "exact", undefined, "aa".repeat(32));
+eq((await verifyReceipt(exact.payload)).status, "exact-ok", "exact receipt verifies");
+eq((await verifyReceipt({ ...exact.payload, amount: "900" })).status, "tampered", "edited amount caught");
+eq((await verifyReceipt({ ...exact.payload, memo: "rent" })).status, "tampered", "edited memo caught");
+const thr = await buildReceipt(rec, "threshold", "400", "bb".repeat(32));
+eq(thr.payload.amount, undefined, "threshold hides exact amount");
+eq(thr.payload.salt, undefined, "threshold hides salt");
+eq((await verifyReceipt(thr.payload)).status, "threshold-committed");
+ok((await verifyReveal(thr.payload, thr.revealSecret)).ok, "reveal opens commitment");
+eq((await verifyReveal(thr.payload, "450:" + "bb".repeat(32))).ok, false, "wrong reveal rejected");
+await assert.rejects(() => buildReceipt(rec, "threshold", "600"), /higher than/); count++;
+const link = encodeReceiptLink(thr.payload, "https://shieldguard-dun.vercel.app");
+eq(decodeReceiptLink(link)?.commitment, thr.payload.commitment, "link round-trip");
+eq(decodeReceiptLink("https://example.com/#/receipt?d=garbage!!"), null, "garbage link rejected");
+console.log(`Receipt tests included (${count} assertions total).`);

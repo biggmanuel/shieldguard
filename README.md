@@ -50,7 +50,15 @@ nothing to a first-time user, and nobody checks an address before paying it.
    (seed-phrase asks, "verify wallet", urgency, impersonation, guaranteed
    returns, airdrop bait, off-platform pushes, suspicious links) and checks
    amount/memo against what you agreed. Payment links land here first.
-4. **Learn** — privacy explained with zero jargon, English/Pidgin toggle.
+4. **Receipts** — selective disclosure for landlords, banks and clients.
+   Completed shielded sends/withdrawals record locally (received payments can
+   be recorded manually, labelled self-recorded); share a receipt link/QR
+   showing the exact amount, or only "at least X" with the real amount hidden
+   behind a SHA-256 commit–reveal hash. Verifier view needs no wallet and
+   catches any edit to disclosed fields. Honest limit: receipts are
+   self-issued and tamper-evident, not chain proof by themselves — trust them
+   alongside the included BscScan tx hash when present.
+5. **Learn** — privacy explained with zero jargon, English/Pidgin toggle.
 
 Mobile-first, light/dark, simple view by default.
 
@@ -65,7 +73,7 @@ with re-estimation until stable, backend submission + status polling), BSC
 mainnet USDC/USDT only, decimals read from backend configuration (18 on BSC).
 Production BSC protocol adapter `0x96F77C57a9fD3C3bD9fa249dEd3D81335BFD053b`
 per [pa-evm deployments.json](https://github.com/anoma/pa-evm/blob/main/crates/bindings/deployments.json).
-Verified by `npm run proof` and `npm test` (57 assertions).
+Verified by `npm run proof` and `npm test` (68 assertions).
 
 **No credentials needed** (confirmed by Heliax in the BNB Hack Telegram,
 25 Dec 2026): backend `pay.v2.prod.heliax.app` and indexer
@@ -105,7 +113,7 @@ confirmed at preview deploy.)
 npm install
 npm run dev      # Vite dev server
 npm run proof    # SDK round-trip proof (Node, with fetch shim — see script)
-npm test         # 57 assertions (SDK, passkey, guard, vault, leak, settlement)
+npm test         # 68 assertions (SDK, passkey, guard, vault, leak, settlement, receipts)
 npm run build    # typecheck + production build
 npm run preview  # serve the production build
 ```
