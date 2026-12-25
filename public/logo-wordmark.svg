@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360">
+  <rect width="1200" height="360" rx="72" fill="#f7f1e8"/>
+  <path d="M180 52l90 34v78c0 62-38 109-90 135C128 273 90 226 90 164V86l90-34z" fill="#a8e10c" stroke="#131210" stroke-width="14" stroke-linejoin="round"/>
+  <path d="M135 184l31 31 64-67" fill="none" stroke="#131210" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="330" y="185" font-family="Inter, Arial, sans-serif" font-size="104" font-weight="800" fill="#131210" letter-spacing="-3">ShieldGuard</text>
+  <text x="334" y="252" font-family="Inter, Arial, sans-serif" font-size="40" font-weight="600" fill="#131210">Get paid privately. Check before you sign.</text>
+</svg>
