@@ -107,4 +107,16 @@ const invalid = await checkPublicExposure("hello", mockRpc, ["https://mock.rpc"]
 eq(invalid.bnbBalance, null);
 ok(invalid.errors[0].includes("Not a valid"));
 
-console.log(`All tests passed (${count} assertions: SDK + passkey derivation + guard + vault + leak).`);
+// --- Shielded settlement helpers (no network, no funds) ---
+const { parseAmount, formatAmount, AnomaPayError, BSC_CHAIN_ID, BSC_PROTOCOL_ADAPTER } = await import("../src/lib/anomapay.ts");
+eq(parseAmount("0.50", 18), 500000000000000000n, "BSC 18-decimal parse");
+eq(parseAmount("2", 6), 2000000n, "6-decimal parse");
+eq(formatAmount(1500000000000000000n, 18), "1.5");
+assert.throws(() => parseAmount("0", 18), /above zero/); count++;
+assert.throws(() => parseAmount("1e3", 18), /Enter an amount/); count++;
+assert.throws(() => parseAmount("-1", 18), /Enter an amount/); count++;
+eq(BSC_CHAIN_ID, 56);
+eq(BSC_PROTOCOL_ADAPTER, "0x96F77C57a9fD3C3bD9fa249dEd3D81335BFD053b");
+ok(new AnomaPayError(451, "x", "y").message.includes("not available in your region"), "451 explained plainly");
+
+console.log(`All tests passed (${count} assertions: SDK + passkey + guard + vault + leak + settlement helpers).`);

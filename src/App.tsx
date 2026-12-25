@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import QRCode from 'qrcode'
 import {
-  AlertOctagon, AlertTriangle, ArrowRight, BookOpen, Check, CheckCircle2, Copy, Eye,
+  AlertOctagon, AlertTriangle, BookOpen, Check, CheckCircle2, Copy, Eye,
   KeyRound, Languages, LoaderCircle, Lock, Moon, QrCode, ScanSearch, Shield,
   ShieldAlert, Sun, Wallet, type LucideIcon,
 } from 'lucide-react'
@@ -15,6 +15,10 @@ import {
 } from './lib/sdk'
 import { checkRequest, scanText, type Finding } from './lib/guard'
 import { checkPublicExposure, isEvmAddress, type LeakResult } from './lib/leak'
+import {
+  formatAmount, getShieldedBalances, prepareTransfer, submitPrepared, waitForTransfer,
+  type BalanceResult, type PreparedTransfer, type TransactionResult,
+} from './lib/anomapay'
 
 type Tab = 'getpaid' | 'views' | 'checker' | 'learn'
 type Lang = 'en' | 'pcm'
@@ -173,6 +177,146 @@ function PersistencePanel({ identity, lang, onIdentity }: {
   )
 }
 
+function ShieldedWallet({ identity, lang, prefill }: {
+  identity: Identity
+  lang: Lang
+  prefill?: { payAddress: string; amount?: string; token?: string }
+}) {
+  const pcm = lang === 'pcm'
+  const [balance, setBalance] = useState<BalanceResult | null>(null)
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  const [destType, setDestType] = useState<'pay' | 'wallet'>('pay')
+  const [dest, setDest] = useState(prefill?.payAddress ?? '')
+  const [token, setToken] = useState(prefill?.token ?? 'USDC')
+  const [amount, setAmount] = useState(prefill?.amount ?? '')
+  const [prepared, setPrepared] = useState<PreparedTransfer | null>(null)
+  const [tx, setTx] = useState<TransactionResult | null>(null)
+  const [wallet, setWallet] = useState('')
+
+  const refresh = async () => {
+    setBusy('balance'); setError('')
+    try { setBalance(await getShieldedBalances(identity.keyring)) }
+    catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+    finally { setBusy('') }
+  }
+  const connectWallet = async () => {
+    setError('')
+    const eth = (window as unknown as { ethereum?: { request: (a: { method: string; params?: unknown }) => Promise<unknown> } }).ethereum
+    if (!eth) { setError(pcm ? 'No wallet found for this browser. Paste your BSC address instead.' : 'No wallet found in this browser. Paste your BSC address instead.'); return }
+    try {
+      const accounts = (await eth.request({ method: 'eth_requestAccounts' })) as string[]
+      await eth.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: '0x38' }] }).catch(() => {})
+      if (accounts[0]) { setWallet(accounts[0]); setDestType('wallet'); setDest(accounts[0]) }
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+  }
+  const prepare = async () => {
+    if (!balance) return
+    setBusy('prepare'); setError(''); setPrepared(null); setTx(null)
+    try {
+      // Re-read resources: a spent resource from an earlier transfer is rejected.
+      const fresh = await getShieldedBalances(identity.keyring)
+      setBalance(fresh)
+      setPrepared(await prepareTransfer(identity.keyring, fresh, token,
+        destType === 'pay' ? { type: 'AnomaAddress', payAddress: dest } : { type: 'EvmAddress', address: dest }, amount))
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+    finally { setBusy('') }
+  }
+  const send = async () => {
+    if (!prepared) return
+    setBusy('send'); setError('')
+    try {
+      const requestId = await submitPrepared(prepared)
+      const result = await waitForTransfer(requestId, setTx)
+      setTx(result); setPrepared(null)
+      await refresh()
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+    finally { setBusy('') }
+  }
+
+  return (
+    <Card>
+      <h3 className="sg-h3 flex items-center gap-2"><Shield size={18} aria-hidden="true" /> {pcm ? 'Your shielded balance · send / withdraw' : 'Your shielded balance · send / withdraw'}</h3>
+      <p className="mt-1 text-xs sg-muted">
+        {pcm
+          ? 'Real BSC mainnet money — no testnet. To fund am, send small USDC/USDT from anomapay.app to your Pay Address above, then refresh. Checking balance go share your private discovery key with AnomaPay indexer (e fit know which notes be yours, e no fit read or spend them). Your authority/encryption keys no dey leave this device.'
+          : 'Real BSC mainnet money — there is no testnet. To fund it, send a small amount of USDC/USDT from anomapay.app to your Pay Address above, then refresh. Checking your balance shares your private discovery key with the AnomaPay indexer (it can tell which notes are yours; it cannot read or spend them). Your authority/encryption keys never leave this device.'}
+      </p>
+      <button onClick={refresh} disabled={!!busy} className="btn-black mt-3 w-full">
+        {busy === 'balance' ? (pcm ? 'Dey decrypt your balance…' : 'Decrypting your balance…') : balance ? (pcm ? 'Refresh shielded balance' : 'Refresh shielded balance') : (pcm ? 'Show my shielded balance' : 'Show my shielded balance')}
+      </button>
+      {balance && (
+        <div aria-live="polite" className="mt-3">
+          {balance.balances.length === 0 || balance.balances.every((b) => b.raw === 0n) ? (
+            <p className="text-sm">{pcm ? 'No shielded balance yet. If you just fund am, indexer fit need small time — refresh again.' : 'No shielded balance yet. If you just funded it, the indexer may need a little time — refresh again.'}</p>
+          ) : (
+            <ul className="space-y-1 text-sm">
+              {balance.balances.map((b) => (
+                <li key={b.token.symbol} className="flex justify-between"><span className="sg-muted">{b.token.symbol} · BNB Chain</span><span className="font-semibold">{b.formatted}</span></li>
+              ))}
+            </ul>
+          )}
+          <p className="mt-1 text-xs sg-muted">{new Date(balance.fetchedAt).toLocaleString()} · {pcm ? 'decrypted for your browser' : 'decrypted in your browser'}</p>
+
+          <div className="sg-segment mt-4" role="group" aria-label="Destination type">
+            <button aria-pressed={destType === 'pay'} onClick={() => { setDestType('pay'); setPrepared(null) }}>{pcm ? 'Pay Address' : 'Pay Address'}</button>
+            <button aria-pressed={destType === 'wallet'} onClick={() => { setDestType('wallet'); setPrepared(null) }}>{pcm ? 'Withdraw to wallet' : 'Withdraw to wallet'}</button>
+          </div>
+          {destType === 'wallet' && (
+            <button onClick={connectWallet} className="btn-ghost btn-sm mt-2">
+              <Wallet size={15} aria-hidden="true" /> {wallet ? `${wallet.slice(0, 6)}…${wallet.slice(-4)} · BSC` : (pcm ? 'Connect wallet (BSC)' : 'Connect wallet (BSC)')}
+            </button>
+          )}
+          <label className="mt-3 block text-xs font-medium sg-muted" htmlFor="send-dest">
+            {destType === 'pay' ? (pcm ? 'Receiver Pay Address' : 'Receiver Pay Address') : (pcm ? 'Your BSC wallet address' : 'Your BSC wallet address')}
+          </label>
+          <textarea id="send-dest" rows={destType === 'pay' ? 3 : 1} value={dest} onChange={(e) => { setDest(e.target.value); setPrepared(null) }} className="mono mt-1 w-full sg-input text-xs" placeholder={destType === 'pay' ? 'Paste Pay Address…' : '0x…'} />
+          <div className="mt-2 grid grid-cols-3 gap-2">
+            <input aria-label="Send amount" value={amount} onChange={(e) => { setAmount(e.target.value.replace(/[^0-9.]/g, '')); setPrepared(null) }} inputMode="decimal" placeholder={pcm ? 'Amount' : 'Amount'} className="sg-input col-span-2" />
+            <select aria-label="Send token" value={token} onChange={(e) => { setToken(e.target.value); setPrepared(null) }} className="sg-input">
+              <option>USDC</option><option>USDT</option>
+            </select>
+          </div>
+          <p className="mt-2 text-xs sg-muted">
+            {pcm
+              ? 'Fee dey inside the same token, on top of amount. Backend go generate proof and pay gas; your keyring sign for this device. Start with small amount.'
+              : 'The fee is paid in the same token, on top of the amount. The backend generates the proof and pays gas; your keyring signs on this device. Start with a small amount.'}
+          </p>
+          {!prepared ? (
+            <button onClick={prepare} disabled={!!busy || !dest.trim() || !amount} className="btn-lime mt-3 w-full">
+              {busy === 'prepare' ? (pcm ? 'Dey calculate fee…' : 'Estimating fee…') : (pcm ? 'Check fee first' : 'Estimate fee first')}
+            </button>
+          ) : (
+            <div className="sg-warning mt-3" role="alert">
+              <p className="text-sm font-semibold">{pcm ? 'Confirm — real mainnet money' : 'Confirm — real mainnet money'}</p>
+              <p className="mt-1 text-sm">
+                {pcm ? 'Send' : 'Send'} {formatAmount(prepared.quantity, prepared.token.decimals)} {prepared.token.symbol}
+                {' + '}{pcm ? 'fee' : 'fee'} {formatAmount(prepared.fee, prepared.token.decimals)}
+                {' = '}{formatAmount(prepared.quantity + prepared.fee, prepared.token.decimals)} {prepared.token.symbol} {pcm ? 'total from your shielded balance.' : 'total from your shielded balance.'}
+              </p>
+              <div className="mt-3 flex gap-2">
+                <button onClick={send} disabled={!!busy} className="btn-lime flex-1">
+                  {busy === 'send' ? (pcm ? 'Dey send…' : 'Sending…') : (pcm ? 'Yes, send am' : 'Yes, send it')}
+                </button>
+                <button onClick={() => setPrepared(null)} disabled={!!busy} className="btn-ghost">{pcm ? 'Cancel' : 'Cancel'}</button>
+              </div>
+            </div>
+          )}
+          {tx && (
+            <p className="mt-3 text-sm" aria-live="polite">
+              {pcm ? 'Status' : 'Status'}: <strong>{tx.status}</strong>
+              {tx.transactionHash && <> · <a className="underline" target="_blank" rel="noreferrer" href={`https://bscscan.com/tx/${tx.transactionHash}`}>BscScan</a></>}
+              {tx.error && <span className="text-bad"> · {tx.error}</span>}
+            </p>
+          )}
+        </div>
+      )}
+      {error && <p className="mt-2 text-sm text-bad" aria-live="polite">{error}</p>}
+    </Card>
+  )
+}
+
+
 function GetPaid({ lang }: { lang: Lang }) {
   const [identity, setIdentity] = useState<Identity | null>(null)
   const [busy, setBusy] = useState(false)
@@ -217,8 +361,8 @@ function GetPaid({ lang }: { lang: Lang }) {
         </p>
         <p className="sg-scope mt-4">
           {lang==='pcm'
-            ? 'Wetin real today: create your private Pay Address, share payment link/QR, and check address before you pay. ShieldGuard no dey hold or move money yet — the actual shielded payment dey complete inside AnomaPay app.'
-            : 'What is real today: create your private Pay Address, share a payment link/QR, and check an address before paying. ShieldGuard does not hold or move money yet — the actual shielded payment completes in the AnomaPay app.'}
+            ? 'Wetin real today: private Pay Address, payment link/QR, shielded balance, send and withdraw for BSC mainnet — plus checker before you pay. No testnet: start with small amount.'
+            : 'What is real today: private Pay Address, payment link/QR, shielded balance, send and withdraw on BSC mainnet — plus a checker before you pay. No testnet: start with a small amount.'}
         </p>
       </div>
 
@@ -284,12 +428,13 @@ function GetPaid({ lang }: { lang: Lang }) {
             {qr && <img src={qr} alt={lang==='pcm'?'QR code for payment request link':'QR code for payment request link'} className="mx-auto mt-4 rounded-[20px] bg-white p-3" width={220} height={220} />}
             <p className="mt-2 text-xs sg-muted">
               {lang==='pcm'
-                ? 'Anybody wey open this link go first land for ShieldGuard checker, so dem fit verify address before dem pay. The actual shielded payment dey complete for AnomaPay app.'
-                : "Anyone opening this link lands in ShieldGuard's checker first, so they can verify the address before paying. The actual shielded payment completes in the AnomaPay app."}
+                ? 'Anybody wey open this link go first land for ShieldGuard checker, verify address, then pay from their shielded balance inside ShieldGuard.'
+                : "Anyone opening this link lands in ShieldGuard's checker first, verifies the address, then pays from their shielded balance inside ShieldGuard."}
             </p>
           </Card>
         </>
       )}
+      {identity && <ShieldedWallet identity={identity} lang={lang} />}
       <PersistencePanel identity={identity} lang={lang} onIdentity={setIdentity} />
     </div>
   )
@@ -500,6 +645,8 @@ async function analyse(
 }
 
 function Checker({ lang, initial }: { lang: Lang; initial: string }) {
+  const [identity, setIdentity] = useState<Identity | null>(null)
+  useEffect(() => { restoreIdentity().then(setIdentity).catch(() => {}) }, [])
   const [input, setInput] = useState(initial)
   const [expectedAmount, setExpectedAmount] = useState('')
   const [expectedMemo, setExpectedMemo] = useState('')
@@ -604,9 +751,13 @@ function Checker({ lang, initial }: { lang: Lang; initial: string }) {
             </details>
           )}
           {verdict.level !== 'danger' && verdict.request && (
-            <a href="https://anomapay.app" target="_blank" rel="noreferrer" className="btn-black mt-4 flex w-full">
-              {lang==='pcm'?'Continue for AnomaPay make you pay':'Continue in AnomaPay to pay'} <ArrowRight size={17} aria-hidden="true" />
-            </a>
+            identity ? (
+              <div className="mt-4">
+                <ShieldedWallet identity={identity} lang={lang} prefill={{ payAddress: verdict.request.to, amount: verdict.request.amount, token: verdict.request.token }} />
+              </div>
+            ) : (
+              <p className="mt-4 text-sm">{lang==='pcm'?'Create or restore your identity for Get Paid tab first, fund small amount, then come back pay from shielded balance.':'Create or restore your identity in the Get Paid tab first, fund a small amount, then pay from your shielded balance here.'}</p>
+            )
           )}
         </section>
       )}
@@ -628,8 +779,8 @@ const LEARN: { en: [string, string]; pcm: [string, string] }[] = [
     pcm: ['Na who e concern?', 'Freelancer wey foreign client dey pay, creator, church and community payout, salary earner — anybody wey no want make income turn public announcement, and wey no want scammer target am because balance dey show.'],
   },
   {
-    en: ['What ShieldGuard does today', 'Real AnomaPay keyring and Pay Address creation in your browser, payment-request links with QR, and a before-you-sign checker that validates addresses with the SDK checksum. Shielded settlement completes in the AnomaPay app until builder backend access is issued — we never fake a send.'],
-    pcm: ['Wetin ShieldGuard dey do today', 'Real AnomaPay keyring and Pay Address for your browser, payment link with QR, and checker wey validate address with SDK checksum before you sign. The shielded payment itself dey complete for AnomaPay app until backend access reach builders — we no dey fake send.'],
+    en: ['What ShieldGuard does today', 'Real AnomaPay keyring and Pay Address creation in your browser, payment-request links with QR, and a before-you-sign checker that validates addresses with the SDK checksum. Shielded balance, send and withdraw run in-app on BSC mainnet via Heliax open backend/indexer (official PR #90 flow) — we never fake a balance or a send.'],
+    pcm: ['Wetin ShieldGuard dey do today', 'Real AnomaPay keyring and Pay Address for your browser, payment link with QR, and checker wey validate address with SDK checksum before you sign. Shielded balance, send and withdraw dey work inside app for BSC mainnet through Heliax open backend/indexer — we no dey fake balance or send.'],
   },
 ]
 
@@ -736,8 +887,8 @@ export default function App() {
 
         <div className="sg-note mt-8 text-xs leading-relaxed">
           <p>{lang==='pcm'
-            ? 'Honest scope: Pay Address creation, payment link and address checking dey work for your browser. Shielded payment need AnomaPay backend access from Heliax, so paying dey complete for AnomaPay app for now. ShieldGuard no dey fake balance or send. Built for BNB Chain Privacy Hackathon — AnomaPay track.'
-            : 'Honest scope: Pay Address creation, payment links and address checking work in your browser. Shielded settlement needs AnomaPay backend access issued by Heliax, so paying completes in the AnomaPay app for now. ShieldGuard never fakes a balance or a send. Built for the BNB Chain Privacy Hackathon — AnomaPay track.'}</p>
+            ? 'Honest scope: real BSC mainnet shielded balance/send/withdraw through Heliax open backend/indexer; no testnet, start small. Indexer see discovery key, backend see transfer contents for proof; authority/encryption keys no leave device. Built for BNB Chain Privacy Hackathon — AnomaPay track.'
+            : 'Honest scope: real BSC mainnet shielded balance/send/withdraw via Heliax open backend/indexer; no testnet, start small. The indexer sees your discovery key and the backend sees transfer contents to prove them; authority/encryption keys never leave this device. Built for the BNB Chain Privacy Hackathon — AnomaPay track.'}</p>
           <details className="sg-details mt-2"><summary>{lang==='pcm'?'Technical details':'Technical details'}</summary><p className="mt-1">Real <span className="mono">@anomaorg/anoma-app-sdk</span> keyring, Pay Address derivation, validation and decoding run locally in-browser.</p></details>
         </div>
       </main>
