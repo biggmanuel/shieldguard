@@ -8,7 +8,7 @@ import {
 import {
   buildPayLink, checkPayAddress, createIdentity, createPasskeyIdentity,
   deleteEncryptedIdentity, deletePasskeyIdentity, ensureSdk, fingerprint,
-  forgetIdentity, hasEncryptedIdentity, hasPasskeyIdentity, parsePayLink,
+  forgetIdentity, hasEncryptedIdentity, hasPasskeyIdentity, hasSessionIdentity, parsePayLink,
   passkeySupported, restoreIdentity, saveEncryptedIdentity,
   unlockEncryptedIdentity, unlockPasskeyIdentity,
   type Identity, type PayRequest,
@@ -317,16 +317,13 @@ function ShieldedWallet({ identity, lang, prefill }: {
 }
 
 
-function GetPaid({ lang }: { lang: Lang }) {
-  const [identity, setIdentity] = useState<Identity | null>(null)
+function GetPaid({ lang, identity, setIdentity }: { lang: Lang; identity: Identity | null; setIdentity: (i: Identity | null) => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [amount, setAmount] = useState('')
   const [token, setToken] = useState<'USDC' | 'USDT'>('USDC')
   const [memo, setMemo] = useState('')
   const [qr, setQr] = useState('')
-
-  useEffect(() => { restoreIdentity().then(setIdentity).catch(() => {}) }, [])
 
   const payLink = useMemo(
     () => (identity ? buildPayLink({ to: identity.payAddress, amount: amount || undefined, token, memo: memo || undefined }) : ''),
@@ -644,9 +641,7 @@ async function analyse(
   }
 }
 
-function Checker({ lang, initial }: { lang: Lang; initial: string }) {
-  const [identity, setIdentity] = useState<Identity | null>(null)
-  useEffect(() => { restoreIdentity().then(setIdentity).catch(() => {}) }, [])
+function Checker({ lang, initial, identity }: { lang: Lang; initial: string; identity: Identity | null }) {
   const [input, setInput] = useState(initial)
   const [expectedAmount, setExpectedAmount] = useState('')
   const [expectedMemo, setExpectedMemo] = useState('')
@@ -798,6 +793,107 @@ function Learn({ lang }: { lang: Lang }) {
   )
 }
 
+type GatePhase = 'locked' | 'unlocking' | 'revealing' | 'open'
+
+function LockMark({ open }: { open: boolean }) {
+  return (
+    <svg className={`sg-lockmark ${open ? 'is-open' : ''}`} viewBox="0 0 160 170" role="img" aria-label={open ? 'Lock opening' : 'Locked'}>
+      <path className="sg-shackle" d="M48 78 V52 a32 32 0 0 1 64 0 V78" fill="none" strokeWidth="15" strokeLinecap="round" />
+      <rect className="sg-lockbody" x="28" y="74" width="104" height="82" rx="24" />
+      <circle className="sg-keyhole" cx="80" cy="108" r="11" />
+      <rect className="sg-keyhole" x="74.5" y="112" width="11" height="24" rx="5.5" />
+    </svg>
+  )
+}
+
+function LockOverlay({ lang, phase, onUnlocked, onExplore }: {
+  lang: Lang
+  phase: GatePhase
+  onUnlocked: (i: Identity) => void
+  onExplore: () => void
+}) {
+  const pcm = lang === 'pcm'
+  const [password, setPassword] = useState('')
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  const hasPasskey = hasPasskeyIdentity()
+  const hasVault = hasEncryptedIdentity()
+  const returning = hasPasskey || hasVault
+  const revealing = phase === 'revealing'
+  const firstRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => { firstRef.current?.focus() }, [])
+
+  const run = async (label: string, fn: () => Promise<Identity>) => {
+    setBusy(label); setError('')
+    try { onUnlocked(await fn()) }
+    catch (e) { setError(e instanceof Error ? e.message : String(e)); setBusy('') }
+  }
+
+  return (
+    <div className={`sg-gate ${revealing ? 'is-revealing' : ''}`} role="dialog" aria-modal="true" aria-label={pcm ? 'ShieldGuard lock' : 'ShieldGuard lock'}>
+      <div className="sg-gate-inner">
+        <LockMark open={revealing} />
+        <p className="sg-eyebrow mt-2"><Shield size={14} aria-hidden="true" /> ShieldGuard</p>
+        <h2 className="sg-gate-title">
+          {revealing
+            ? (pcm ? 'E don open.' : 'Unlocked.')
+            : returning
+              ? (pcm ? 'Welcome back. Unlock am.' : 'Welcome back. Unlock to continue.')
+              : (pcm ? 'Get paid privately. Check before you sign.' : 'Get paid privately. Check before you sign.')}
+        </h2>
+        <p className="sg-muted mt-3 leading-relaxed">
+          {returning
+            ? (pcm ? 'Your identity dey locked for this device. Unlock with passkey or your backup password — nothing go comot for here.' : 'Your identity is locked on this device. Unlock with your passkey or backup password — nothing leaves this device.')
+            : (pcm ? 'Create your private Pay Address for this browser. No sign-up, no wallet connection. Na you hold your keys.' : 'Create your private Pay Address in this browser. No sign-up, no wallet connection. You hold your keys.')}
+        </p>
+
+        {!revealing && (
+          <div className="mt-6 space-y-3 text-left">
+            {hasPasskey && (
+              <button ref={firstRef} disabled={!!busy} className="btn-lime w-full"
+                onClick={() => run('passkey', () => unlockPasskeyIdentity())}>
+                <KeyRound size={17} aria-hidden="true" />
+                {busy === 'passkey' ? (pcm ? 'Dey wait for passkey…' : 'Waiting for passkey…') : (pcm ? 'Unlock with passkey' : 'Unlock with passkey')}
+              </button>
+            )}
+            {hasVault && (
+              <form onSubmit={(e) => { e.preventDefault(); if (password) run('password', () => unlockEncryptedIdentity(password)) }}>
+                <label htmlFor="gate-password" className="text-sm font-bold">{pcm ? 'Backup password' : 'Backup password'}</label>
+                <input id="gate-password" type="password" autoComplete="current-password" value={password}
+                  onChange={(e) => setPassword(e.target.value)} className="sg-input mt-1"
+                  placeholder={pcm ? 'Your ShieldGuard backup password' : 'Your ShieldGuard backup password'} />
+                <button type="submit" disabled={!!busy || !password} className={`${hasPasskey ? 'btn-black' : 'btn-lime'} mt-2 w-full`}>
+                  <Lock size={16} aria-hidden="true" />
+                  {busy === 'password' ? (pcm ? 'Dey unlock am…' : 'Unlocking…') : (pcm ? 'Unlock with password' : 'Unlock with password')}
+                </button>
+              </form>
+            )}
+            {!returning && (
+              <>
+                <button ref={firstRef} disabled={!!busy} className="btn-lime w-full"
+                  onClick={() => run('create', () => createIdentity())}>
+                  {busy === 'create' ? (pcm ? 'Dey create am…' : 'Creating…') : (pcm ? 'Create my Pay Address' : 'Create my Pay Address')}
+                </button>
+                {passkeySupported() && (
+                  <button disabled={!!busy} className="btn-black w-full"
+                    onClick={() => run('passkey-create', () => createPasskeyIdentity())}>
+                    <KeyRound size={17} aria-hidden="true" />
+                    {busy === 'passkey-create' ? (pcm ? 'Dey wait for passkey…' : 'Waiting for passkey…') : (pcm ? 'Create with passkey instead' : 'Create with passkey instead')}
+                  </button>
+                )}
+              </>
+            )}
+            <button disabled={!!busy} onClick={onExplore} className="sg-gate-explore">
+              {pcm ? 'I just wan check link / look around first' : 'Just checking a link? Explore without an identity'}
+            </button>
+            <div aria-live="polite">{error && <p className="text-sm text-bad">{error}</p>}</div>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
 export default function App() {
   const [tab, setTab] = useState<Tab>(tabFromHash)
   const [lang, setLang] = useState<Lang>('en')
@@ -805,6 +901,16 @@ export default function App() {
   const [initialCheck] = useState(() => (location.hash.startsWith('#/pay') ? location.href : ''))
   const [sdkState, setSdkState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [sdkError, setSdkError] = useState('')
+  const [identity, setIdentity] = useState<Identity | null>(null)
+  const [gate, setGate] = useState<GatePhase>(() =>
+    location.hash.startsWith('#/pay') || hasSessionIdentity() ? 'open' : 'locked')
+  const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches
+  const reveal = useCallback(() => {
+    setGate('revealing')
+    setTimeout(() => setGate('open'), reducedMotion() ? 60 : 1050)
+  }, [])
+  const lockApp = () => { forgetIdentity(); setIdentity(null); setGate('locked'); window.scrollTo({top:0}) }
+  useEffect(() => { restoreIdentity().then((i) => { if (i) setIdentity(i) }).catch(() => {}) }, [])
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark)
@@ -845,6 +951,7 @@ export default function App() {
 
   return (
     <div className="min-h-svh">
+      <div className={gate === 'open' ? 'sg-app' : 'sg-app is-behind-gate'} aria-hidden={gate !== 'open'} {...(gate !== 'open' ? { inert: true } as Record<string, unknown> : {})}>
       <header className="sg-header">
         <div className="mx-auto flex max-w-xl items-center justify-between px-4 py-3">
           <div className="flex items-center gap-2.5">
@@ -858,6 +965,11 @@ export default function App() {
             <button aria-label={lang==='pcm'?'Change to English':'Change to Pidgin'} onClick={() => setLang(lang === 'en' ? 'pcm' : 'en')} className="sg-pill-toggle">
               <Languages size={14} aria-hidden="true" /> {lang === 'en' ? 'Pidgin' : 'English'}
             </button>
+            {gate === 'open' && identity && (hasEncryptedIdentity() || hasPasskeyIdentity()) && (
+              <button onClick={lockApp} aria-label={lang==='pcm'?'Lock app':'Lock app'} className="sg-pill-toggle">
+                <Lock size={14} aria-hidden="true" /> {lang==='pcm'?'Lock am':'Lock'}
+              </button>
+            )}
             <button onClick={() => setDark(!dark)} aria-label={lang==='pcm'?'Change light/dark':'Toggle theme'} className="sg-pill-toggle">
               {dark ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
             </button>
@@ -880,9 +992,9 @@ export default function App() {
             </div>
           )}
         </div>
-        {tab === 'getpaid' && <GetPaid lang={lang} />}
+        {tab === 'getpaid' && <GetPaid lang={lang} identity={identity} setIdentity={setIdentity} />}
         {tab === 'views' && <Views lang={lang} />}
-        {tab === 'checker' && <Checker lang={lang} initial={initialCheck} />}
+        {tab === 'checker' && <Checker lang={lang} initial={initialCheck} identity={identity} />}
         {tab === 'learn' && <Learn lang={lang} />}
 
         <div className="sg-note mt-8 text-xs leading-relaxed">
@@ -908,6 +1020,12 @@ export default function App() {
           ))}
         </div>
       </nav>
+      </div>
+      {gate !== 'open' && (
+        <LockOverlay lang={lang} phase={gate}
+          onUnlocked={(i) => { setIdentity(i); reveal() }}
+          onExplore={reveal} />
+      )}
     </div>
   )
 }

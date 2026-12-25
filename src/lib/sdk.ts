@@ -53,6 +53,10 @@ export async function createIdentity(): Promise<Identity> {
   return toIdentity(keyring, 'session')
 }
 
+export function hasSessionIdentity(): boolean {
+  return sessionStorage.getItem(SESSION_KEY) !== null
+}
+
 export async function restoreIdentity(): Promise<Identity | null> {
   const raw = sessionStorage.getItem(SESSION_KEY)
   if (!raw) return null
