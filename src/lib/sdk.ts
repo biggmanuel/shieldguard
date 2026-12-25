@@ -148,28 +148,61 @@ function assertPrf(credential: PublicKeyCredential): PrfCredential {
   return credential as PrfCredential
 }
 
+function passkeyError(e: unknown, action: 'create' | 'continue'): Error {
+  const name = e instanceof DOMException ? e.name : ''
+  if (name === 'NotAllowedError' || name === 'AbortError') {
+    return new Error(action === 'continue'
+      ? 'No ShieldGuard passkey was selected, or the prompt was cancelled. Use the same device/browser (or synced passkey account) where you created it, then tap “Continue with my passkey” again. Do not create a new passkey if you expect your old wallet — that makes a different wallet.'
+      : 'Passkey creation was cancelled. Nothing was created.')
+  }
+  if (name === 'NotSupportedError' || name === 'SecurityError') {
+    return new Error('This browser/authenticator cannot use a discoverable ShieldGuard passkey here. Try the browser/device where the passkey was created, or use your password backup.')
+  }
+  return e instanceof Error ? e : new Error(String(e))
+}
+
 export async function createPasskeyIdentity(): Promise<Identity> {
   if (!passkeySupported()) {
     throw new Error('Passkeys need a secure context (https or localhost) and a browser with WebAuthn. Use the password backup here.')
   }
   await ensureSdk()
-  const credential = (await navigator.credentials.create({
-    publicKey: {
-      challenge: crypto.getRandomValues(new Uint8Array(32)),
-      rp: { name: 'ShieldGuard' },
-      user: {
-        id: crypto.getRandomValues(new Uint8Array(16)),
-        name: 'shieldguard-user',
-        displayName: 'ShieldGuard',
+  let credential: PublicKeyCredential | null
+  try {
+    credential = (await navigator.credentials.create({
+      publicKey: {
+        challenge: crypto.getRandomValues(new Uint8Array(32)),
+        rp: { name: 'ShieldGuard' },
+        user: {
+          id: crypto.getRandomValues(new Uint8Array(16)),
+          name: 'shieldguard-user',
+          displayName: 'ShieldGuard',
+        },
+        pubKeyCredParams: [
+          { type: 'public-key', alg: -7 }, // ES256
+          { type: 'public-key', alg: -257 }, // RS256
+        ],
+        // Discoverable/resident credential: the authenticator itself can
+        // find it later with an empty allowCredentials list, even if this
+        // browser profile loses the locally stored credential ID.
+        authenticatorSelection: { residentKey: 'required', requireResidentKey: true, userVerification: 'preferred' },
+        extensions: prfExtension() as AuthenticationExtensionsClientInputs,
       },
-      pubKeyCredParams: [
-        { type: 'public-key', alg: -7 }, // ES256
-        { type: 'public-key', alg: -257 }, // RS256
-      ],
-      authenticatorSelection: { residentKey: 'preferred', userVerification: 'preferred' },
-      extensions: prfExtension() as AuthenticationExtensionsClientInputs,
-    },
-  })) as PublicKeyCredential | null
+    })) as PublicKeyCredential | null
+  } catch (e) {
+    // Only fall back when the authenticator cannot do resident keys at all;
+    // a user cancellation must not trigger a second surprise prompt.
+    if (!(e instanceof DOMException) || e.name !== 'NotSupportedError') throw passkeyError(e, 'create')
+    credential = (await navigator.credentials.create({
+      publicKey: {
+        challenge: crypto.getRandomValues(new Uint8Array(32)),
+        rp: { name: 'ShieldGuard' },
+        user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'shieldguard-user', displayName: 'ShieldGuard' },
+        pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+        authenticatorSelection: { residentKey: 'preferred', userVerification: 'preferred' },
+        extensions: prfExtension() as AuthenticationExtensionsClientInputs,
+      },
+    }).catch((e2) => { throw passkeyError(e2, 'create') })) as PublicKeyCredential | null
+  }
   if (!credential) throw new Error('Passkey creation was cancelled.')
   // Some authenticators only return PRF output on get(), not create().
   let prfCredential: PrfCredential
@@ -184,16 +217,28 @@ export async function createPasskeyIdentity(): Promise<Identity> {
   return identity
 }
 
-async function getPasskeyCredential(rawId: ArrayBuffer | Uint8Array): Promise<PublicKeyCredential> {
-  const credential = (await navigator.credentials.get({
-    publicKey: {
-      challenge: crypto.getRandomValues(new Uint8Array(32)),
-      allowCredentials: [{ type: 'public-key', id: rawId as BufferSource }],
-      userVerification: 'preferred',
-      extensions: prfExtension() as AuthenticationExtensionsClientInputs,
-    },
-  })) as PublicKeyCredential | null
-  if (!credential) throw new Error('Passkey unlock was cancelled.')
+async function getPasskeyCredential(rawId?: ArrayBuffer | Uint8Array): Promise<PublicKeyCredential> {
+  let credential: PublicKeyCredential | null
+  try {
+    credential = (await navigator.credentials.get({
+      // Explicit user gesture: optional mediation lets the browser show its
+      // account/passkey picker for discoverable credentials.
+      mediation: 'optional',
+      publicKey: {
+        challenge: crypto.getRandomValues(new Uint8Array(32)),
+        // With a stored ID, ask for exactly that credential. Without one
+        // (cleared storage / different browser profile), omit the list
+        // entirely: the authenticator discovers resident ShieldGuard
+        // passkeys for this site and lets the user pick theirs.
+        ...(rawId ? { allowCredentials: [{ type: 'public-key' as const, id: rawId as BufferSource }] } : {}),
+        userVerification: 'preferred',
+        extensions: prfExtension() as AuthenticationExtensionsClientInputs,
+      },
+    })) as PublicKeyCredential | null
+  } catch (e) {
+    throw passkeyError(e, 'continue')
+  }
+  if (!credential) throw passkeyError(new DOMException('cancelled', 'NotAllowedError'), 'continue')
   return credential
 }
 
@@ -201,10 +246,24 @@ export async function unlockPasskeyIdentity(): Promise<Identity> {
   if (!passkeySupported()) {
     throw new Error('Passkeys need a secure context (https or localhost) and a browser with WebAuthn.')
   }
-  const stored = localStorage.getItem(PASSKEY_ID_KEY)
-  if (!stored) throw new Error('No passkey identity on this device yet — create one first.')
   await ensureSdk()
-  const credential = assertPrf(await getPasskeyCredential(fromB64url(stored)))
+  const stored = localStorage.getItem(PASSKEY_ID_KEY)
+  let raw: PublicKeyCredential
+  try {
+    raw = await getPasskeyCredential(stored ? fromB64url(stored) : undefined)
+  } catch (e) {
+    if (!stored) throw e
+    // Stored ID may be stale/unknown to this authenticator. Clear it so the
+    // next tap does a discoverable-credential lookup (empty
+    // allowCredentials) instead of dead-ending — without firing a second
+    // surprise prompt if the user simply cancelled this one.
+    localStorage.removeItem(PASSKEY_ID_KEY)
+    throw new Error('That saved passkey was not found or the prompt was cancelled. Tap “Continue with my passkey” again and your browser will search for your existing ShieldGuard passkey. Do not create a new one if you expect your old wallet.')
+  }
+  const credential = assertPrf(raw)
+  // Remember whichever credential actually unlocked (public ID only), so
+  // the next visit can ask for it directly.
+  localStorage.setItem(PASSKEY_ID_KEY, b64url(new Uint8Array(raw.rawId)))
   const identity = toIdentity(createUserKeyringFromPasskey(credential, PASSKEY_SALT), 'passkey')
   sessionStorage.setItem(SESSION_KEY, JSON.stringify(toUserKeyringJson(identity.keyring)))
   return identity

@@ -86,22 +86,22 @@ function PersistencePanel({ identity, lang, onIdentity }: {
 
       {passkeySupported() ? (
         <div className="mt-3 flex flex-wrap gap-2">
-          {!hasPasskeyIdentity() && <button
+          <button
             disabled={!!busy}
-            onClick={() => run('passkey-create', async () => { onIdentity(await createPasskeyIdentity()); setMsg(pcm?'Passkey identity don ready — na the same Pay Address every time you unlock am.':'Passkey identity ready — same Pay Address every time you unlock with this passkey.') })}
+            onClick={() => run('passkey-unlock', async () => { onIdentity(await unlockPasskeyIdentity()); setMsg(pcm?'Your passkey wallet don restore — na the same Pay Address.':'Your passkey wallet is restored — same Pay Address.') })}
             className="btn-lime btn-sm"
           >
-            {busy === 'passkey-create' ? (pcm?'Dey wait for passkey…':'Waiting for passkey…') : <><KeyRound size={15} aria-hidden="true" /> {pcm?'Create passkey identity':'Create passkey identity'}</>}
+            {busy === 'passkey-unlock' ? (pcm?'Dey wait for passkey…':'Waiting for passkey…') : <><KeyRound size={15} aria-hidden="true" /> {pcm?'Continue with my passkey':'Continue with my passkey'}</>}
+          </button>
+          {!hasPasskeyIdentity() && <button
+            disabled={!!busy}
+            onClick={() => run('passkey-create', async () => { onIdentity(await createPasskeyIdentity()); setMsg(pcm?'New passkey wallet don ready — na different Pay Address be this.':'New passkey wallet ready — this is a different Pay Address.') })}
+            className="btn-ghost btn-sm"
+          >
+            {busy === 'passkey-create' ? (pcm?'Dey wait for passkey…':'Waiting for passkey…') : (pcm?'Create a new passkey wallet':'Create a new passkey wallet')}
           </button>}
           {hasPasskeyIdentity() && (
             <>
-              <button
-                disabled={!!busy}
-                onClick={() => run('passkey-unlock', async () => { onIdentity(await unlockPasskeyIdentity()); setMsg(pcm?'Passkey identity don restore.':'Passkey identity restored.') })}
-                className="btn-ghost btn-sm"
-              >
-                {busy === 'passkey-unlock' ? (pcm?'Dey wait for passkey…':'Waiting for passkey…') : (pcm?'Unlock with passkey':'Unlock with passkey')}
-              </button>
               <button
                 disabled={!!busy}
                 onClick={() => run('passkey-delete', async () => { deletePasskeyIdentity(); setMsg(pcm?'Passkey link don comot for this device (the passkey itself still dey your authenticator).':'Passkey link removed from this device (the passkey itself still exists in your authenticator).') })}
@@ -844,16 +844,16 @@ function LockOverlay({ lang, phase, onUnlocked, onExplore }: {
         <p className="sg-muted mt-3 leading-relaxed">
           {returning
             ? (pcm ? 'Your identity dey locked for this device. Unlock with passkey or your backup password — nothing go comot for here.' : 'Your identity is locked on this device. Unlock with your passkey or backup password — nothing leaves this device.')
-            : (pcm ? 'Create your private Pay Address for this browser. No sign-up, no wallet connection. Na you hold your keys.' : 'Create your private Pay Address in this browser. No sign-up, no wallet connection. You hold your keys.')}
+            : (pcm ? 'You don get ShieldGuard passkey wallet before? Continue with am — your browser go find am, even if this browser profile no remember am. New here? Create your private Pay Address. No sign-up, na you hold your keys.' : 'Already have a ShieldGuard passkey wallet? Continue with it — your browser will find it, even if this browser profile does not remember it. New here? Create your private Pay Address. No sign-up, you hold your keys.')}
         </p>
 
         {!revealing && (
           <div className="mt-6 space-y-3 text-left">
-            {hasPasskey && (
+            {passkeySupported() && (
               <button ref={firstRef} disabled={!!busy} className="btn-lime w-full"
                 onClick={() => run('passkey', () => unlockPasskeyIdentity())}>
                 <KeyRound size={17} aria-hidden="true" />
-                {busy === 'passkey' ? (pcm ? 'Dey wait for passkey…' : 'Waiting for passkey…') : (pcm ? 'Unlock with passkey' : 'Unlock with passkey')}
+                {busy === 'passkey' ? (pcm ? 'Dey wait for passkey…' : 'Waiting for passkey…') : (pcm ? 'Continue with my passkey' : 'Continue with my passkey')}
               </button>
             )}
             {hasVault && (
@@ -870,15 +870,16 @@ function LockOverlay({ lang, phase, onUnlocked, onExplore }: {
             )}
             {!returning && (
               <>
-                <button ref={firstRef} disabled={!!busy} className="btn-lime w-full"
+                <p className="pt-1 text-center text-xs sg-muted">{pcm ? 'New wallet — different Pay Address:' : 'New wallet — a different Pay Address:'}</p>
+                <button disabled={!!busy} className="btn-black w-full"
                   onClick={() => run('create', () => createIdentity())}>
                   {busy === 'create' ? (pcm ? 'Dey create am…' : 'Creating…') : (pcm ? 'Create my Pay Address' : 'Create my Pay Address')}
                 </button>
                 {passkeySupported() && (
-                  <button disabled={!!busy} className="btn-black w-full"
+                  <button disabled={!!busy} className="btn-ghost w-full"
                     onClick={() => run('passkey-create', () => createPasskeyIdentity())}>
                     <KeyRound size={17} aria-hidden="true" />
-                    {busy === 'passkey-create' ? (pcm ? 'Dey wait for passkey…' : 'Waiting for passkey…') : (pcm ? 'Create with passkey instead' : 'Create with passkey instead')}
+                    {busy === 'passkey-create' ? (pcm ? 'Dey wait for passkey…' : 'Waiting for passkey…') : (pcm ? 'Create a new passkey wallet' : 'Create a new passkey wallet')}
                   </button>
                 )}
               </>
